@@ -1,0 +1,44 @@
+name: APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: {node-version: 22}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: 21}
+      - name: Przygotuj pliki
+        run: |
+          for z in *.zip; do if [ -f "$z" ]; then unzip -o "$z"; fi; done
+          find . -type f -not -path './.git/*'
+          mkdir -p app/www
+          for n in index.html cloud.js config.js; do
+            f=$(find . -name $n -not -path './app/*' | head -n 1)
+            if [ -z "$f" ]; then echo "::error::Brakuje pliku $n"; exit 1; fi
+            cp "$f" app/www/
+          done
+          cd app
+          echo '{"name":"maszynki","version":"1.0.0"}' > package.json
+          echo '{"appId":"pl.maszynki.app","appName":"Maszynki","webDir":"www"}' > capacitor.config.json
+      - name: Zbuduj APK
+        working-directory: app
+        run: |
+          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
+          npx cap add android
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" app/build.gradle
+          ./gradlew assembleRelease
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BT/apksigner" sign --ks "$GITHUB_WORKSPACE/release.jks" --ks-key-alias maszynki --ks-pass env:KEYSTORE_PASSWORD --out "$GITHUB_WORKSPACE/maszynki.apk" app/build/outputs/apk/release/app-release-unsigned.apk
+        env:
+          KEYSTORE_PASSWORD: "a2ba282012dee0e55e002005"
+      - name: Release
+        run: gh release create "v${{ github.run_number }}" maszynki.apk --title "Maszynki v${{ github.run_number }}" --notes "Nowa wersja"
+        env:
+          GH_TOKEN: ${{ github.token }}
